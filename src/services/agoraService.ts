@@ -1,117 +1,167 @@
-/**
- * Cross-Platform Audio Adapter (Android & iOS)
- *
- * - In MVP / Sandbox mode (when the backend issues a `MOCK_AGORA_*` token), this adapter
- *   runs a zero-dependency simulated audio channel so the app works end-to-end without
- *   an Agora App ID or Certificate.
- * - When production Agora credentials are configured on the backend (`007...` AccessToken2),
- *   it automatically delegates to `react-native-agora`.
- */
+import {PermissionsAndroid, Platform} from 'react-native';
+import {
+  ChannelProfileType,
+  ClientRoleType,
+  createAgoraRtcEngine,
+  IRtcEngine,
+  IRtcEngineEventHandler,
+} from 'react-native-agora';
+import {IS_PROD} from '../config/env';
+import {AudioChannelState} from '../types';
 
-export interface AudioChannelState {
-  isSandbox: boolean;
-  isJoined: boolean;
-  channelName: string;
-  isMuted: boolean;
-  isSpeakerOn: boolean;
+export interface AgoraCallbacks {
+  onJoined?: () => void;
+  onRemoteJoined?: () => void;
+  onRemoteLeft?: () => void;
+  onError?: (msg: string) => void;
 }
 
-interface AgoraRtcEngineLike {
-  initialize: (config: {appId: string}) => void;
-  enableAudio: () => void;
-  setEnableSpeakerphone: (enabled: boolean) => void;
-  muteLocalAudioStream: (muted: boolean) => void;
-  joinChannel: (token: string, channelId: string, uid: number, options: object) => void;
-  leaveChannel: () => void;
-  release: () => void;
-}
-
-class AgoraAudioAdapter {
-  private engine: AgoraRtcEngineLike | null = null;
+class AgoraAudioServiceImpl {
+  private engine: IRtcEngine | null = null;
+  private handler: IRtcEngineEventHandler | null = null;
   private state: AudioChannelState = {
-    isSandbox: true,
+    isSandbox: false,
     isJoined: false,
     channelName: '',
     isMuted: false,
-    isSpeakerOn: true,
+    isSpeakerOn: false,
   };
+
+  getState(): AudioChannelState {
+    return {...this.state};
+  }
+
+  async ensureMicPermission(): Promise<boolean> {
+    if (Platform.OS !== 'android') {
+      return true;
+    }
+    const perms = [PermissionsAndroid.PERMISSIONS.RECORD_AUDIO];
+    if (typeof Platform.Version === 'number' && Platform.Version >= 31) {
+      perms.push(PermissionsAndroid.PERMISSIONS.BLUETOOTH_CONNECT);
+    }
+    const granted = await PermissionsAndroid.requestMultiple(perms);
+    return (
+      granted[PermissionsAndroid.PERMISSIONS.RECORD_AUDIO] ===
+      PermissionsAndroid.RESULTS.GRANTED
+    );
+  }
 
   async joinChannel(
     appId: string,
     token: string,
     channelName: string,
+    callbacks: AgoraCallbacks = {},
   ): Promise<AudioChannelState> {
-    const isSandbox =
-      !appId ||
-      appId.startsWith('dev-mock') ||
-      appId.startsWith('sandbox-mock') ||
-      token.startsWith('MOCK_AGORA_');
+    await this.leaveChannel();
 
-    this.state = {
-      isSandbox,
-      isJoined: true,
-      channelName,
-      isMuted: false,
-      isSpeakerOn: true,
-    };
+    const isSandbox =
+      !IS_PROD &&
+      (!appId ||
+        appId.startsWith('dev-') ||
+        appId.startsWith('mock') ||
+        !token ||
+        token.startsWith('mock-'));
 
     if (isSandbox) {
-      return {...this.state};
+      this.state = {
+        isSandbox: true,
+        isJoined: true,
+        channelName,
+        isMuted: false,
+        isSpeakerOn: false,
+      };
+      callbacks.onJoined?.();
+      return this.getState();
     }
 
-    try {
-      // Lazy-load native Agora SDK only when real credentials are active
-      // eslint-disable-next-line @typescript-eslint/no-var-requires
-      const agoraModule = require('react-native-agora');
-      const createEngine = agoraModule?.createAgoraRtcEngine;
-      if (typeof createEngine === 'function') {
-        const engine: AgoraRtcEngineLike = createEngine();
-        engine.initialize({appId});
-        engine.enableAudio();
-        engine.setEnableSpeakerphone(true);
-        engine.joinChannel(token, channelName, 0, {});
-        this.engine = engine;
-      }
-    } catch {
-      // Gracefully fall back to sandbox state if native Agora binary isn't linked yet
-      this.state.isSandbox = true;
+    const micOk = await this.ensureMicPermission();
+    if (!micOk) {
+      callbacks.onError?.('Microphone permission is required for voice calls.');
+      return this.getState();
     }
 
-    return {...this.state};
+    const engine = createAgoraRtcEngine();
+    engine.initialize({
+      appId,
+      channelProfile: ChannelProfileType.ChannelProfileCommunication,
+    });
+    engine.enableAudio();
+    engine.setEnableSpeakerphone(false);
+
+    const handler: IRtcEngineEventHandler = {
+      onJoinChannelSuccess: () => {
+        this.state = {...this.state, isJoined: true};
+        callbacks.onJoined?.();
+      },
+      onUserJoined: () => {
+        callbacks.onRemoteJoined?.();
+      },
+      onUserOffline: () => {
+        callbacks.onRemoteLeft?.();
+      },
+      onError: (_err, msg) => {
+        callbacks.onError?.(msg || 'Voice engine error');
+      },
+    };
+    engine.registerEventHandler(handler);
+    engine.joinChannel(token, channelName, 0, {
+      clientRoleType: ClientRoleType.ClientRoleBroadcaster,
+      publishMicrophoneTrack: true,
+      publishCameraTrack: false,
+      autoSubscribeAudio: true,
+      autoSubscribeVideo: false,
+    });
+
+    this.engine = engine;
+    this.handler = handler;
+    this.state = {
+      isSandbox: false,
+      isJoined: false,
+      channelName,
+      isMuted: false,
+      isSpeakerOn: false,
+    };
+    return this.getState();
   }
 
-  setMuted(muted: boolean): void {
-    this.state.isMuted = muted;
-    if (!this.state.isSandbox && this.engine) {
+  setMuted(muted: boolean): AudioChannelState {
+    this.state = {...this.state, isMuted: muted};
+    if (this.engine && !this.state.isSandbox) {
       this.engine.muteLocalAudioStream(muted);
     }
+    return this.getState();
   }
 
-  setSpeakerEnabled(enabled: boolean): void {
-    this.state.isSpeakerOn = enabled;
-    if (!this.state.isSandbox && this.engine) {
-      this.engine.setEnableSpeakerphone(enabled);
+  setSpeaker(speakerOn: boolean): AudioChannelState {
+    this.state = {...this.state, isSpeakerOn: speakerOn};
+    if (this.engine && !this.state.isSandbox) {
+      this.engine.setEnableSpeakerphone(speakerOn);
     }
+    return this.getState();
   }
 
-  leaveChannel(): void {
+  async leaveChannel(): Promise<void> {
     if (this.engine) {
       try {
+        if (this.handler) {
+          this.engine.unregisterEventHandler(this.handler);
+        }
         this.engine.leaveChannel();
         this.engine.release();
       } catch {
-        // Ignore teardown errors on already-closed sessions
+        // Ignore cleanup errors
       }
-      this.engine = null;
     }
+    this.engine = null;
+    this.handler = null;
     this.state = {
-      isSandbox: true,
+      isSandbox: false,
       isJoined: false,
       channelName: '',
       isMuted: false,
-      isSpeakerOn: true,
+      isSpeakerOn: false,
     };
   }
 }
 
-export const agoraAudioService = new AgoraAudioAdapter();
+export const AgoraAudioService = new AgoraAudioServiceImpl();

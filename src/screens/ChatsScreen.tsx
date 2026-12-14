@@ -1,695 +1,389 @@
-import React, {useEffect, useRef, useState} from 'react';
+import React, {useState} from 'react';
 import {
-  ActivityIndicator,
+  FlatList,
   KeyboardAvoidingView,
   Platform,
+  Pressable,
   ScrollView,
   StyleSheet,
   Text,
   TextInput,
-  TouchableOpacity,
   View,
 } from 'react-native';
-import {
-  type ChatMessageDto,
-  type DiscoverHost,
-  extractApiError,
-  getChatMessages,
-  sendChatMessage,
-} from '../api/client';
-import {Colors, Fonts, Radii} from '../theme/colors';
+import MaterialIcons from 'react-native-vector-icons/MaterialIcons';
+import {extractApiError} from '../api/client';
+import {useApp} from '../state/AppContext';
+import {MidnightColors, Radii} from '../theme/colors';
 import {useResponsive} from '../theme/responsive';
-
-interface ChatsListProps {
-  hosts: DiscoverHost[];
-  onOpenChat: (host: DiscoverHost) => void;
-  selectedHostId?: string | null;
-  compactPane?: boolean;
-}
-
-export function ChatsListScreen({
-  hosts,
-  onOpenChat,
-  selectedHostId = null,
-  compactPane = false,
-}: ChatsListProps): React.JSX.Element {
-  const responsive = useResponsive();
-  const initials = (name: string) =>
-    name
-      .split(' ')
-      .filter(Boolean)
-      .slice(0, 2)
-      .map(p => p[0]?.toUpperCase() ?? '')
-      .join('') || 'LC';
-
-  return (
-    <ScrollView
-      style={styles.root}
-      contentContainerStyle={[
-        styles.listContent,
-        {
-          paddingHorizontal: compactPane ? 14 : responsive.horizontalPadding,
-          paddingVertical: compactPane ? 16 : 20,
-        },
-      ]}
-      showsVerticalScrollIndicator={false}>
-      <View
-        style={[
-          styles.listContainer,
-          !compactPane && styles.standaloneListContainer,
-        ]}>
-        <Text
-          style={[
-            styles.screenTitle,
-            responsive.isSmallPhone && styles.screenTitleSmall,
-          ]}>
-          Anonymous Chats
-        </Text>
-        <Text style={styles.screenSubtitle}>
-          Break the ice via text before starting a 1-on-1 voice call.
-        </Text>
-
-        {hosts.length === 0 ? (
-          <View style={styles.emptyCard}>
-            <Text style={styles.emptyTitle}>No conversations yet</Text>
-            <Text style={styles.emptyText}>
-              Pick a companion from Discover to start chatting anonymously.
-            </Text>
-          </View>
-        ) : (
-          hosts.map(host => {
-            const isSelected = selectedHostId === host.userId;
-            return (
-              <TouchableOpacity
-                key={host.userId}
-                testID={`chat_thread_${host.userId}`}
-                style={[
-                  styles.threadCard,
-                  responsive.isSmallPhone && styles.threadCardCompact,
-                  isSelected && styles.threadCardSelected,
-                ]}
-                activeOpacity={0.85}
-                onPress={() => onOpenChat(host)}>
-                <View
-                  style={[
-                    styles.avatarWrap,
-                    responsive.isSmallPhone && styles.avatarWrapSmall,
-                  ]}>
-                  <Text style={styles.avatarText}>
-                    {initials(host.nickname)}
-                  </Text>
-                  <View
-                    style={[
-                      styles.onlineDot,
-                      {
-                        backgroundColor: host.isOnline
-                          ? Colors.online
-                          : Colors.offline,
-                      },
-                    ]}
-                  />
-                </View>
-                <View style={styles.threadBody}>
-                  <View style={styles.threadHeader}>
-                    <Text style={styles.threadName} numberOfLines={1}>
-                      {host.nickname}
-                    </Text>
-                    <Text style={styles.threadHint}>Say hi</Text>
-                  </View>
-                  <Text style={styles.threadPreview} numberOfLines={1}>
-                    {host.bio || 'Tap to start an anonymous conversation'}
-                  </Text>
-                </View>
-              </TouchableOpacity>
-            );
-          })
-        )}
-      </View>
-    </ScrollView>
-  );
-}
-
-interface ChatDetailProps {
-  currentUserId: string;
-  host: DiscoverHost;
-  onBack: () => void;
-  onCallHost: (host: DiscoverHost) => void;
-  showBackButton?: boolean;
-}
+import {DiscoverHost, initialsFor} from '../types';
 
 const ICEBREAKERS = [
-  "Hey! How's your evening going?",
-  'Any good music or movie recs?',
-  'Up for a quick voice chat?',
+  'Hey! Free for a quick chat?',
+  'Looking for someone to talk about my day',
+  'Tell me your favorite late-night topic',
 ];
 
-export function ChatDetailScreen({
-  currentUserId,
-  host,
-  onBack,
-  onCallHost,
+export const ChatDetailPane: React.FC<{showBackButton?: boolean}> = ({
   showBackButton = true,
-}: ChatDetailProps): React.JSX.Element {
-  const responsive = useResponsive();
-  const [messages, setMessages] = useState<ChatMessageDto[]>([]);
+}) => {
+  const {
+    me,
+    activeChatHost,
+    chatMessages,
+    openChat,
+    sendChatMessage,
+    startCall,
+    showAlert,
+  } = useApp();
   const [draft, setDraft] = useState('');
-  const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const scrollRef = useRef<ScrollView>(null);
 
-  const isCallAvailable = host.isOnline && !host.isOnCall;
+  if (!activeChatHost) {
+    return (
+      <View style={styles.emptyDetail}>
+        <MaterialIcons name="chat-bubble" size={38} color={MidnightColors.textMuted} />
+        <Text style={styles.emptyTitle}>Select a companion to start chatting</Text>
+        <Text style={styles.emptySub}>
+          Anonymous messages stay private and never reveal your phone number.
+        </Text>
+      </View>
+    );
+  }
 
-  // Adaptive bubble width prevents ultra-wide lines on tablets and cramping on small phones
-  const availableChatWidth = showBackButton
-    ? Math.min(responsive.width, 860)
-    : Math.max(320, Math.min(responsive.width - 420, 860));
-  const bubbleMaxWidth = Math.max(
-    200,
-    Math.min(Math.round(availableChatWidth * 0.78), 480),
-  );
-
-  useEffect(() => {
-    let active = true;
-    setLoading(true);
-    setError(null);
-    getChatMessages(currentUserId, host.userId)
-      .then(data => {
-        if (active) {
-          setMessages(data);
-        }
-      })
-      .catch(err => {
-        if (active) {
-          setError(extractApiError(err, 'Unable to load conversation'));
-        }
-      })
-      .finally(() => {
-        if (active) {
-          setLoading(false);
-        }
-      });
-    return () => {
-      active = false;
-    };
-  }, [currentUserId, host.userId]);
-
-  const handleSend = async (textToSend: string) => {
-    const trimmed = textToSend.trim();
-    if (!trimmed || sending) {
+  const handleSend = async (textToSend?: string) => {
+    const content = (textToSend ?? draft).trim();
+    if (!content || sending) {
       return;
     }
     setSending(true);
-    setError(null);
-    setDraft('');
     try {
-      const created = await sendChatMessage(currentUserId, host.userId, trimmed);
-      setMessages(prev => [...prev, created]);
-    } catch (err) {
-      setError(extractApiError(err, 'Unable to send message'));
+      await sendChatMessage(content);
+      if (!textToSend) {
+        setDraft('');
+      }
+    } catch (e) {
+      showAlert(extractApiError(e, 'Unable to send message'));
     } finally {
       setSending(false);
     }
   };
 
+  const statusText = !activeChatHost.isOnline
+    ? 'Offline'
+    : activeChatHost.isOnCall
+    ? 'On Call'
+    : `Online · ${activeChatHost.pricePerMinuteCoins} coins/min`;
+
   return (
     <KeyboardAvoidingView
-      style={styles.root}
+      style={styles.detailRoot}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       {/* Top Bar */}
-      <View
-        style={[
-          styles.chatTopBar,
-          {paddingHorizontal: responsive.isSmallPhone ? 10 : 16},
-        ]}>
-        <View style={styles.chatTopBarInner}>
-          {showBackButton ? (
-            <TouchableOpacity
-              testID="chat_back_button"
-              style={styles.iconCircle}
-              onPress={onBack}>
-              <Text style={styles.iconText}>←</Text>
-            </TouchableOpacity>
-          ) : null}
-          <View style={styles.chatHeaderInfo}>
-            <Text style={styles.threadName} numberOfLines={1}>
-              {host.nickname}
-            </Text>
-            <Text style={styles.chatStatusText} numberOfLines={1}>
-              {host.isOnCall
-                ? '● On another call'
-                : host.isOnline
-                  ? `● Online · ${host.pricePerMinuteCoins} coins/min`
-                  : 'Offline'}
-            </Text>
-          </View>
-          <TouchableOpacity
-            testID="chat_quick_call_button"
-            style={[
-              styles.quickCallBtn,
-              !isCallAvailable && styles.quickCallBtnDisabled,
-            ]}
-            disabled={!isCallAvailable}
-            onPress={() => onCallHost(host)}>
-            <Text style={styles.quickCallIcon}>📞</Text>
-          </TouchableOpacity>
+      <View style={styles.detailTopBar}>
+        {showBackButton ? (
+          <Pressable onPress={() => openChat(null)} style={styles.iconBtn}>
+            <MaterialIcons name="arrow-back" size={22} color={MidnightColors.textPrimary} />
+          </Pressable>
+        ) : null}
+
+        <View style={styles.detailAvatar}>
+          <Text style={styles.detailAvatarText}>{initialsFor(activeChatHost.nickname)}</Text>
         </View>
+        <View style={{flex: 1}}>
+          <Text style={styles.detailName}>{activeChatHost.nickname}</Text>
+          <Text style={styles.detailStatus}>{statusText}</Text>
+        </View>
+
+        <Pressable
+          testID="chat_quick_call_button"
+          onPress={() => startCall(activeChatHost)}
+          style={styles.quickCallBtn}>
+          <MaterialIcons name="call" size={20} color={MidnightColors.onPrimary} />
+        </Pressable>
       </View>
 
       {/* Anonymity Pledge */}
-      <View
-        style={[
-          styles.pledgeBar,
-          {paddingHorizontal: responsive.isSmallPhone ? 12 : 16},
-        ]}>
+      <View style={styles.pledgeBar}>
+        <MaterialIcons name="lock" size={14} color={MidnightColors.secondary} />
         <Text style={styles.pledgeText}>
-          🔒 Stay anonymous — never share personal phone numbers or UPI PINs.
+          Anonymous & private chat · Phone numbers are never shared
         </Text>
       </View>
 
       {/* Messages */}
+      <FlatList
+        data={chatMessages}
+        keyExtractor={item => item.id}
+        contentContainerStyle={styles.msgList}
+        ListEmptyComponent={
+          <Text style={styles.emptyMsgs}>
+            Say hello to {activeChatHost.nickname} or tap an icebreaker below.
+          </Text>
+        }
+        renderItem={({item}) => {
+          const isMine = item.senderId === me?.userId;
+          return (
+            <View style={[styles.bubble, isMine ? styles.bubbleMine : styles.bubbleTheirs]}>
+              <Text style={styles.bubbleText}>{item.messageText}</Text>
+            </View>
+          );
+        }}
+      />
+
+      {/* Icebreakers */}
       <ScrollView
-        ref={scrollRef}
-        style={styles.flex}
-        contentContainerStyle={[
-          styles.messagesContainer,
-          {paddingHorizontal: responsive.isSmallPhone ? 12 : 18},
-        ]}
-        onContentSizeChange={() =>
-          scrollRef.current?.scrollToEnd({animated: true})
-        }>
-        <View style={styles.chatColumn}>
-          {loading ? (
-            <ActivityIndicator color={Colors.secondary} style={styles.loader} />
-          ) : messages.length === 0 ? (
-            <Text style={styles.emptyChatHint}>
-              Send an icebreaker below to start chatting with {host.nickname}.
-            </Text>
-          ) : (
-            messages.map(msg => {
-              const isMine = msg.senderId === currentUserId;
-              return (
-                <View
-                  key={msg.id}
-                  style={[
-                    styles.bubbleWrap,
-                    isMine ? styles.bubbleWrapRight : styles.bubbleWrapLeft,
-                  ]}>
-                  <View
-                    style={[
-                      styles.bubble,
-                      {maxWidth: bubbleMaxWidth},
-                      isMine ? styles.bubbleMine : styles.bubbleTheirs,
-                    ]}>
-                    <Text style={styles.bubbleText}>{msg.messageText}</Text>
-                  </View>
-                </View>
-              );
-            })
-          )}
-          {error ? <Text style={styles.errorText}>{error}</Text> : null}
-        </View>
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={styles.iceRow}>
+        {ICEBREAKERS.map(text => (
+          <Pressable
+            key={text}
+            style={styles.iceChip}
+            onPress={() => handleSend(text)}>
+            <Text style={styles.iceText}>{text}</Text>
+          </Pressable>
+        ))}
       </ScrollView>
 
-      {/* Icebreaker Pills */}
-      <View style={styles.icebreakerWrap}>
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          style={styles.icebreakerScroll}
-          contentContainerStyle={[
-            styles.icebreakerRow,
-            {paddingHorizontal: responsive.isSmallPhone ? 12 : 16},
-          ]}>
-          {ICEBREAKERS.map(item => (
-            <TouchableOpacity
-              key={item}
-              style={styles.icebreakerChip}
-              onPress={() => handleSend(item)}>
-              <Text style={styles.icebreakerText}>{item}</Text>
-            </TouchableOpacity>
-          ))}
-        </ScrollView>
-      </View>
-
       {/* Composer */}
-      <View
-        style={[
-          styles.composerBar,
-          {paddingHorizontal: responsive.isSmallPhone ? 10 : 14},
-        ]}>
-        <View style={styles.composerInner}>
-          <TextInput
-            testID="chat_message_input"
-            style={styles.composerInput}
-            value={draft}
-            onChangeText={setDraft}
-            placeholder="Type a friendly message..."
-            placeholderTextColor={Colors.textMuted}
-            multiline
-            maxLength={500}
-            returnKeyType="send"
-            blurOnSubmit={false}
-            onSubmitEditing={() => handleSend(draft)}
-          />
-          <TouchableOpacity
-            testID="chat_send_button"
-            style={[styles.sendCircle, sending && styles.quickCallBtnDisabled]}
-            disabled={sending}
-            onPress={() => handleSend(draft)}>
-            <Text style={styles.sendArrow}>➤</Text>
-          </TouchableOpacity>
-        </View>
+      <View style={styles.composerRow}>
+        <TextInput
+          testID="chat_message_input"
+          value={draft}
+          onChangeText={setDraft}
+          placeholder={`Message ${activeChatHost.nickname}...`}
+          placeholderTextColor={MidnightColors.textMuted}
+          multiline
+          maxLength={500}
+          style={styles.composerInput}
+        />
+        <Pressable
+          testID="chat_send_button"
+          onPress={() => handleSend()}
+          disabled={!draft.trim() || sending}
+          style={[styles.sendBtn, (!draft.trim() || sending) && {opacity: 0.5}]}>
+          <MaterialIcons name="send" size={20} color={MidnightColors.onPrimary} />
+        </Pressable>
       </View>
     </KeyboardAvoidingView>
   );
-}
+};
+
+export const ChatsScreen: React.FC = () => {
+  const {hosts, activeChatHost, openChat} = useApp();
+  const r = useResponsive();
+
+  const renderList = (isSplitPane: boolean) => (
+    <ScrollView
+      style={[styles.listPane, isSplitPane && {width: 340, flex: 0, borderRightWidth: 1, borderRightColor: MidnightColors.border}]}
+      contentContainerStyle={{padding: r.padding}}>
+      <Text style={styles.screenTitle}>Anonymous Chats</Text>
+      {hosts.length === 0 ? (
+        <View style={styles.emptyListCard}>
+          <MaterialIcons name="chat-bubble" size={30} color={MidnightColors.textMuted} />
+          <Text style={styles.emptyTitle}>No companions available</Text>
+        </View>
+      ) : (
+        hosts.map((host: DiscoverHost) => {
+          const selected = isSplitPane && activeChatHost?.userId === host.userId;
+          return (
+            <Pressable
+              key={host.userId}
+              testID={`chat_thread_${host.userId}`}
+              onPress={() => openChat(host)}
+              style={[styles.threadCard, selected && styles.threadCardSelected]}>
+              <View style={styles.threadAvatar}>
+                <Text style={styles.threadAvatarText}>{initialsFor(host.nickname)}</Text>
+                <View
+                  style={[
+                    styles.onlineDot,
+                    {backgroundColor: host.isOnline ? MidnightColors.online : MidnightColors.offline},
+                  ]}
+                />
+              </View>
+              <View style={{flex: 1}}>
+                <Text style={styles.threadName}>{host.nickname}</Text>
+                <Text style={styles.threadSub} numberOfLines={1}>
+                  {host.languages.join(' · ')} · {host.pricePerMinuteCoins} coins/min
+                </Text>
+              </View>
+              <MaterialIcons name="arrow-forward" size={18} color={MidnightColors.textMuted} />
+            </Pressable>
+          );
+        })
+      )}
+    </ScrollView>
+  );
+
+  if (r.isExpanded) {
+    return (
+      <View style={styles.splitRoot}>
+        {renderList(true)}
+        <View style={{flex: 1}}>
+          <ChatDetailPane showBackButton={false} />
+        </View>
+      </View>
+    );
+  }
+
+  if (activeChatHost) {
+    return <ChatDetailPane showBackButton={true} />;
+  }
+
+  return renderList(false);
+};
 
 const styles = StyleSheet.create({
-  root: {
-    flex: 1,
-    backgroundColor: Colors.background,
-  },
-  flex: {
-    flex: 1,
-  },
-  listContent: {
-    flexGrow: 1,
-  },
-  listContainer: {
-    width: '100%',
-    gap: 12,
-  },
-  standaloneListContainer: {
-    maxWidth: 760,
-    alignSelf: 'center',
-  },
-  screenTitle: {
-    color: Colors.textPrimary,
-    fontSize: 24,
-    fontWeight: '800',
-    fontFamily: Fonts.display,
-  },
-  screenTitleSmall: {
-    fontSize: 21,
-  },
-  screenSubtitle: {
-    color: Colors.textSecondary,
-    fontSize: 13,
-    lineHeight: 19,
-    marginBottom: 6,
-  },
-  emptyCard: {
-    backgroundColor: Colors.surface,
-    borderColor: Colors.border,
+  splitRoot: {flex: 1, flexDirection: 'row', backgroundColor: MidnightColors.background},
+  listPane: {flex: 1, backgroundColor: MidnightColors.background},
+  screenTitle: {color: MidnightColors.textPrimary, fontSize: 22, fontWeight: '800', marginBottom: 14},
+  emptyListCard: {
+    backgroundColor: MidnightColors.surface,
+    borderRadius: Radii.lg,
     borderWidth: 1,
-    borderRadius: Radii.xl,
-    padding: 24,
+    borderColor: MidnightColors.border,
+    padding: 28,
     alignItems: 'center',
-  },
-  emptyTitle: {
-    color: Colors.textPrimary,
-    fontSize: 16,
-    fontWeight: '700',
-  },
-  emptyText: {
-    color: Colors.textSecondary,
-    fontSize: 13,
-    textAlign: 'center',
-    marginTop: 6,
-    lineHeight: 19,
+    gap: 10,
   },
   threadCard: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: Colors.surface,
-    borderColor: Colors.border,
-    borderWidth: 1,
+    gap: 12,
+    backgroundColor: MidnightColors.surface,
     borderRadius: Radii.lg,
+    borderWidth: 1,
+    borderColor: MidnightColors.border,
     padding: 14,
-    gap: 14,
-    minHeight: 72,
-  },
-  threadCardCompact: {
-    padding: 12,
-    gap: 10,
+    marginBottom: 10,
   },
   threadCardSelected: {
-    backgroundColor: Colors.surfaceLight,
-    borderColor: Colors.secondary,
-    borderWidth: 1.5,
+    borderColor: MidnightColors.secondary,
+    backgroundColor: MidnightColors.secondaryContainer,
   },
-  avatarWrap: {
-    width: 52,
-    height: 52,
-    borderRadius: 26,
-    backgroundColor: Colors.surfaceLight,
-    borderWidth: 2,
-    borderColor: Colors.primary,
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
-  avatarWrapSmall: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-  },
-  avatarText: {
-    color: Colors.textPrimary,
-    fontWeight: '800',
-    fontSize: 16,
-    fontFamily: Fonts.display,
-  },
-  onlineDot: {
-    position: 'absolute',
-    bottom: 0,
-    right: 0,
-    width: 13,
-    height: 13,
-    borderRadius: 7,
-    borderWidth: 2,
-    borderColor: Colors.surface,
-  },
-  threadBody: {
-    flex: 1,
-    minWidth: 0,
-  },
-  threadHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    gap: 8,
-  },
-  threadName: {
-    flexShrink: 1,
-    color: Colors.textPrimary,
-    fontSize: 16,
-    fontWeight: '700',
-    fontFamily: Fonts.display,
-  },
-  threadHint: {
-    flexShrink: 0,
-    color: Colors.secondary,
-    fontSize: 11,
-    fontWeight: '600',
-  },
-  threadPreview: {
-    color: Colors.textSecondary,
-    fontSize: 13,
-    marginTop: 4,
-  },
-  chatTopBar: {
-    backgroundColor: Colors.surface,
-    borderBottomWidth: 1,
-    borderBottomColor: Colors.border,
-    paddingVertical: 10,
-  },
-  chatTopBarInner: {
-    width: '100%',
-    maxWidth: 860,
-    alignSelf: 'center',
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-  },
-  iconCircle: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    backgroundColor: Colors.surfaceLight,
-    borderWidth: 1,
-    borderColor: Colors.border,
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
-  iconText: {
-    color: Colors.textPrimary,
-    fontSize: 18,
-    fontWeight: '700',
-  },
-  chatHeaderInfo: {
-    flex: 1,
-    minWidth: 0,
-  },
-  chatStatusText: {
-    color: Colors.secondary,
-    fontSize: 12,
-    marginTop: 2,
-  },
-  quickCallBtn: {
+  threadAvatar: {
     width: 46,
     height: 46,
     borderRadius: 23,
-    backgroundColor: Colors.primary,
+    backgroundColor: MidnightColors.surfaceLight,
     alignItems: 'center',
     justifyContent: 'center',
-    flexShrink: 0,
   },
-  quickCallBtnDisabled: {
-    opacity: 0.45,
+  threadAvatarText: {color: MidnightColors.textPrimary, fontWeight: '700', fontSize: 15},
+  onlineDot: {
+    position: 'absolute',
+    right: 0,
+    bottom: 0,
+    width: 11,
+    height: 11,
+    borderRadius: 6,
+    borderWidth: 2,
+    borderColor: MidnightColors.surface,
   },
-  quickCallIcon: {
-    fontSize: 18,
+  threadName: {color: MidnightColors.textPrimary, fontWeight: '700', fontSize: 15},
+  threadSub: {color: MidnightColors.textSecondary, fontSize: 12, marginTop: 2},
+  detailRoot: {flex: 1, backgroundColor: MidnightColors.background},
+  emptyDetail: {
+    flex: 1,
+    backgroundColor: MidnightColors.background,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 24,
+    gap: 8,
+  },
+  emptyTitle: {color: MidnightColors.textPrimary, fontSize: 16, fontWeight: '700', textAlign: 'center'},
+  emptySub: {color: MidnightColors.textSecondary, fontSize: 13, textAlign: 'center', maxWidth: 320},
+  detailTopBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: MidnightColors.surface,
+    borderBottomWidth: 1,
+    borderBottomColor: MidnightColors.border,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
+  iconBtn: {width: 40, height: 40, alignItems: 'center', justifyContent: 'center'},
+  detailAvatar: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: MidnightColors.surfaceLight,
+    borderWidth: 1.5,
+    borderColor: MidnightColors.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  detailAvatarText: {color: MidnightColors.textPrimary, fontWeight: '700', fontSize: 14},
+  detailName: {color: MidnightColors.textPrimary, fontSize: 16, fontWeight: '700'},
+  detailStatus: {color: MidnightColors.secondary, fontSize: 12},
+  quickCallBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: MidnightColors.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   pledgeBar: {
-    backgroundColor: Colors.surfaceLight,
-    paddingVertical: 8,
-    alignItems: 'center',
-  },
-  pledgeText: {
-    width: '100%',
-    maxWidth: 860,
-    color: Colors.textSecondary,
-    fontSize: 12,
-    lineHeight: 17,
-  },
-  messagesContainer: {
-    paddingVertical: 16,
-    flexGrow: 1,
-  },
-  chatColumn: {
-    width: '100%',
-    maxWidth: 860,
-    alignSelf: 'center',
-    gap: 10,
-  },
-  loader: {
-    marginTop: 24,
-  },
-  emptyChatHint: {
-    color: Colors.textSecondary,
-    fontSize: 13,
-    textAlign: 'center',
-    marginTop: 24,
-    lineHeight: 20,
-    paddingHorizontal: 16,
-  },
-  bubbleWrap: {
-    width: '100%',
     flexDirection: 'row',
-  },
-  bubbleWrapRight: {
-    justifyContent: 'flex-end',
-  },
-  bubbleWrapLeft: {
-    justifyContent: 'flex-start',
-  },
-  bubble: {
-    borderRadius: 18,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-  },
-  bubbleMine: {
-    backgroundColor: Colors.primary,
-    borderBottomRightRadius: 4,
-  },
-  bubbleTheirs: {
-    backgroundColor: Colors.surface,
-    borderWidth: 1,
-    borderColor: Colors.border,
-    borderBottomLeftRadius: 4,
-  },
-  bubbleText: {
-    color: Colors.textPrimary,
-    fontSize: 14,
-    lineHeight: 20,
-  },
-  errorText: {
-    color: Colors.error,
-    fontSize: 12,
-    textAlign: 'center',
-    marginTop: 8,
-  },
-  icebreakerWrap: {
-    width: '100%',
-    maxWidth: 860,
-    alignSelf: 'center',
-  },
-  icebreakerScroll: {
-    maxHeight: 48,
-  },
-  icebreakerRow: {
-    paddingVertical: 6,
-    gap: 8,
     alignItems: 'center',
-  },
-  icebreakerChip: {
-    backgroundColor: Colors.surfaceLight,
-    borderColor: Colors.border,
-    borderWidth: 1,
-    borderRadius: Radii.pill,
-    paddingHorizontal: 13,
-    paddingVertical: 8,
-    minHeight: 34,
     justifyContent: 'center',
+    gap: 6,
+    backgroundColor: MidnightColors.surfaceLowest,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
   },
-  icebreakerText: {
-    color: Colors.textSecondary,
-    fontSize: 12,
-    fontWeight: '600',
+  pledgeText: {color: MidnightColors.textSecondary, fontSize: 11, fontWeight: '600'},
+  msgList: {padding: 16, gap: 10, flexGrow: 1},
+  emptyMsgs: {color: MidnightColors.textMuted, textAlign: 'center', marginTop: 40, fontSize: 13},
+  bubble: {maxWidth: '78%', borderRadius: Radii.lg, paddingHorizontal: 14, paddingVertical: 10},
+  bubbleMine: {alignSelf: 'flex-end', backgroundColor: MidnightColors.primary},
+  bubbleTheirs: {
+    alignSelf: 'flex-start',
+    backgroundColor: MidnightColors.surface,
+    borderWidth: 1,
+    borderColor: MidnightColors.border,
   },
-  composerBar: {
-    backgroundColor: Colors.surface,
-    borderTopWidth: 1,
-    borderTopColor: Colors.border,
-    paddingVertical: 10,
+  bubbleText: {color: MidnightColors.textPrimary, fontSize: 14, lineHeight: 20},
+  iceRow: {paddingHorizontal: 14, paddingBottom: 8, gap: 8},
+  iceChip: {
+    backgroundColor: MidnightColors.surfaceLight,
+    borderWidth: 1,
+    borderColor: MidnightColors.border,
+    borderRadius: Radii.pill,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
   },
-  composerInner: {
-    width: '100%',
-    maxWidth: 860,
-    alignSelf: 'center',
+  iceText: {color: MidnightColors.textSecondary, fontSize: 12},
+  composerRow: {
     flexDirection: 'row',
     alignItems: 'flex-end',
     gap: 10,
+    padding: 12,
+    backgroundColor: MidnightColors.surface,
+    borderTopWidth: 1,
+    borderTopColor: MidnightColors.border,
   },
   composerInput: {
     flex: 1,
     minHeight: 44,
-    maxHeight: 112,
-    borderRadius: 22,
-    backgroundColor: Colors.surfaceLight,
+    maxHeight: 110,
+    backgroundColor: MidnightColors.surfaceLight,
+    borderRadius: Radii.lg,
     borderWidth: 1,
-    borderColor: Colors.border,
-    color: Colors.textPrimary,
-    paddingHorizontal: 16,
+    borderColor: MidnightColors.border,
+    color: MidnightColors.textPrimary,
+    paddingHorizontal: 14,
     paddingVertical: 10,
     fontSize: 14,
-    textAlignVertical: 'center',
   },
-  sendCircle: {
-    width: 46,
-    height: 46,
-    borderRadius: 23,
-    backgroundColor: Colors.primary,
+  sendBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: MidnightColors.primary,
     alignItems: 'center',
     justifyContent: 'center',
-    flexShrink: 0,
-  },
-  sendArrow: {
-    color: Colors.onPrimary,
-    fontSize: 17,
-    fontWeight: '700',
   },
 });

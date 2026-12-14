@@ -10,6 +10,15 @@ npm-debug.*
 *.orig.*
 .env
 .env.local
+.env.dev
+.env.qa
+.env.prod
 .DS_Store
 .idea/
 .vscode/
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+*.apk
+*.aab

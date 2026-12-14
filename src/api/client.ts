@@ -1,504 +1,649 @@
-import axios, {InternalAxiosRequestConfig} from 'axios';
-import {Platform} from 'react-native';
-import Config from 'react-native-config';
-import * as Keychain from 'react-native-keychain';
+import axios, {AxiosError, AxiosInstance} from 'axios';
+import {
+  DEFAULT_API_BASE_URL,
+  deriveRootApiUrl,
+  ENABLE_SANDBOX_FALLBACK,
+  IS_PROD,
+} from '../config/env';
+import {
+  AuthSession,
+  CallStatusSnapshot,
+  CallToken,
+  CategoryItem,
+  ChatMessageDto,
+  CoinPack,
+  DiscoverHost,
+  GiftItem,
+  HostRegistrationPayload,
+  MeProfile,
+  PlayPurchaseResponse,
+  RuntimeConfig,
+  SendGiftResponse,
+  SendOtpResponse,
+  WalletSummary,
+  WalletTransaction,
+} from '../types';
 
-const DEFAULT_API_BASE_URL =
-  Platform.select({
-    ios: 'http://localhost:8080/api/v1',
-    android: 'http://10.0.2.2:8080/api/v1',
-    default: 'http://localhost:8080/api/v1',
-  }) ?? 'http://localhost:8080/api/v1';
+let currentBaseUrl = DEFAULT_API_BASE_URL;
+let currentAccessToken: string | null = null;
 
-const API_BASE_URL = Config.REACT_APP_API_BASE_URL ?? DEFAULT_API_BASE_URL;
-const ROOT_API_URL = API_BASE_URL.replace(/\/api\/v1\/?$/, '/api');
-
-const ACCESS_TOKEN_SERVICE = 'letsconnect.access-token';
-const REFRESH_TOKEN_SERVICE = 'letsconnect.refresh-token';
-
-export const apiClient = axios.create({
-  baseURL: API_BASE_URL,
-  headers: {
-    'Content-Type': 'application/json',
-  },
-  timeout: 12000,
-});
-
-export const rootApiClient = axios.create({
-  baseURL: ROOT_API_URL,
-  headers: {
-    'Content-Type': 'application/json',
-  },
-  timeout: 12000,
-});
-
-const attachAuthHeader = async (
-  config: InternalAxiosRequestConfig,
-): Promise<InternalAxiosRequestConfig> => {
-  const credentials = await Keychain.getGenericPassword({
-    service: ACCESS_TOKEN_SERVICE,
+function buildClient(baseURL: string): AxiosInstance {
+  const client = axios.create({
+    baseURL,
+    timeout: 10000,
+    headers: {'Content-Type': 'application/json'},
   });
-  const token = credentials ? credentials.password : null;
-  if (token) {
-    config.headers.set('Authorization', `Bearer ${token}`);
-  }
-  return config;
-};
-
-apiClient.interceptors.request.use(attachAuthHeader);
-rootApiClient.interceptors.request.use(attachAuthHeader);
-
-export function extractApiError(err: unknown, fallback: string): string {
-  if (axios.isAxiosError(err)) {
-    const data = err.response?.data;
-    if (typeof data === 'string' && data.trim().length > 0) {
-      return data;
+  client.interceptors.request.use(config => {
+    if (currentAccessToken) {
+      config.headers.Authorization = `Bearer ${currentAccessToken}`;
     }
+    return config;
+  });
+  return client;
+}
+
+let apiClient = buildClient(currentBaseUrl);
+let rootApiClient = buildClient(deriveRootApiUrl(currentBaseUrl));
+
+export function setApiBaseUrl(url: string): void {
+  if (IS_PROD) {
+    return;
+  }
+  const normalized = url.trim().replace(/\/+$/, '');
+  currentBaseUrl = normalized;
+  apiClient = buildClient(normalized);
+  rootApiClient = buildClient(deriveRootApiUrl(normalized));
+}
+
+export function getApiBaseUrl(): string {
+  return currentBaseUrl;
+}
+
+export function setAccessToken(token: string | null): void {
+  currentAccessToken = token;
+}
+
+export function extractApiError(error: unknown, fallback = 'Request failed'): string {
+  if (axios.isAxiosError(error)) {
+    const data: unknown = error.response?.data;
     if (data && typeof data === 'object' && 'message' in data) {
       const msg = (data as {message?: unknown}).message;
-      if (typeof msg === 'string' && msg.trim().length > 0) {
-        return msg;
+      if (typeof msg === 'string' && msg.trim()) {
+        return msg.trim();
       }
     }
+    if (typeof data === 'string' && data.trim()) {
+      return data.trim();
+    }
+    if (error.message) {
+      return error.message;
+    }
+  }
+  if (error instanceof Error && error.message) {
+    return error.message;
   }
   return fallback;
 }
 
-export async function saveAccessToken(token: string): Promise<void> {
-  await Keychain.setGenericPassword('letsconnect', token, {
-    service: ACCESS_TOKEN_SERVICE,
-  });
-}
-
-export async function getAccessToken(): Promise<string | null> {
-  const credentials = await Keychain.getGenericPassword({
-    service: ACCESS_TOKEN_SERVICE,
-  });
-  return credentials ? credentials.password : null;
-}
-
-export async function clearAccessToken(): Promise<void> {
-  await Keychain.resetGenericPassword({
-    service: ACCESS_TOKEN_SERVICE,
-  });
-  await Keychain.resetGenericPassword({
-    service: REFRESH_TOKEN_SERVICE,
-  });
-}
-
-export async function getRefreshToken(): Promise<string | null> {
-  const credentials = await Keychain.getGenericPassword({
-    service: REFRESH_TOKEN_SERVICE,
-  });
-  return credentials ? credentials.password : null;
-}
-
-export interface RuntimeConfig {
-  sandboxMode: boolean;
-  mockOtp: boolean;
-  mockPayments: boolean;
-  mockVoice: boolean;
-  autoAcceptCalls: boolean;
-}
-
-export async function getRuntimeConfig(): Promise<RuntimeConfig> {
-  const response = await apiClient.get<RuntimeConfig>('/auth/config');
-  return response.data;
-}
-
-export interface AuthUser {
-  id: string;
-  nickname: string;
-  avatarUrl: string;
-  profileState: 'INCOMPLETE' | 'ACTIVE';
-}
-
-export interface AuthSession {
-  accessToken: string;
-  refreshToken: string;
-  expiresAt: string;
-  user: AuthUser;
-  isNewUser: boolean;
-  coinBalance: number;
-}
-
-export interface SendOtpResponse {
-  status: string;
-  message: string;
-  debugOtp?: string;
-  sandboxMode?: boolean;
-}
-
-export async function refreshSession(): Promise<AuthSession> {
-  const refreshToken = await getRefreshToken();
-  if (!refreshToken) {
-    throw new Error('No refresh session');
+function isNetworkOrTimeoutError(error: unknown): boolean {
+  if (!axios.isAxiosError(error)) {
+    return false;
   }
-  const response = await apiClient.post<{
-    accessToken: string;
-    refreshToken: string;
-    expiresAt: string;
-  }>('/auth/sessions/refresh', {refreshToken});
-  await saveAccessToken(response.data.accessToken);
-  await Keychain.setGenericPassword('letsconnect', response.data.refreshToken, {
-    service: REFRESH_TOKEN_SERVICE,
-  });
-  return {
-    ...response.data,
-    user: {id: '', nickname: '', avatarUrl: '', profileState: 'ACTIVE'},
-    isNewUser: false,
-    coinBalance: 0,
-  };
+  return !error.response || error.code === 'ECONNABORTED' || error.code === 'ERR_NETWORK';
 }
 
-export async function sendOtp(phoneNumber: string): Promise<SendOtpResponse> {
-  const response = await apiClient.post<SendOtpResponse>('/auth/send-otp', {
-    phoneNumber,
-  });
-  return response.data;
-}
-
-export async function verifyOtp(
-  phoneNumber: string,
-  otp: string,
-): Promise<AuthSession> {
-  const response = await apiClient.post<AuthSession>('/auth/verify-otp', {
-    phoneNumber,
-    otp,
-  });
-  await saveAccessToken(response.data.accessToken);
-  if (response.data.refreshToken) {
-    await Keychain.setGenericPassword('letsconnect', response.data.refreshToken, {
-      service: REFRESH_TOKEN_SERVICE,
-    });
-  }
-  return response.data;
-}
-
-export async function logoutSession(): Promise<void> {
-  try {
-    await apiClient.delete('/auth/sessions/current');
-  } catch {
-    // Always clear local keychain tokens even if network is unavailable
-  } finally {
-    await clearAccessToken();
-  }
-}
-
-export interface MeProfile {
-  userId: string;
-  phoneNumber?: string;
-  nickname: string;
-  avatarUrl: string;
-  gender?: string;
-  ageGroup?: string;
-  preferredLanguages: string[];
-  role: 'USER' | 'LISTENER' | 'ADMIN';
-  isHostOnline?: boolean;
-  kycStatus?: 'NOT_SUBMITTED' | 'PENDING' | 'VERIFIED' | 'REJECTED' | null;
-  preferredTimeSlots?: string | null;
-  hostRatePerMinuteCoins?: number | null;
-  hostPayoutPercentage?: number | null;
-}
-
-export async function getMe(): Promise<MeProfile> {
-  const response = await apiClient.get<MeProfile>('/me');
-  return response.data;
-}
-
-export async function updateMyProfile(payload: {
-  nickname?: string;
-  preferredLanguages?: string[];
-  gender?: string;
-  ageGroup?: string;
-}): Promise<MeProfile> {
-  const response = await apiClient.patch<MeProfile>('/me', payload);
-  return response.data;
-}
-
-export interface CategoryItem {
-  id: number;
-  name: string;
-  slug: string;
-}
-
-export async function getCategories(): Promise<CategoryItem[]> {
-  const response = await apiClient.get<CategoryItem[]>('/categories');
-  return response.data;
-}
-
-export interface WalletSummary {
-  userId: string;
-  coinBalance: number;
-  earnedCoinsBalance: number;
-}
-
-export async function getMyWallet(): Promise<WalletSummary> {
-  const response = await apiClient.get<WalletSummary>('/me/wallet');
-  return response.data;
-}
-
-export interface CoinPack {
-  id: number;
-  productId: string;
-  coinAmount: number;
-  bonusCoins: number;
-  priceInInr: number;
-  title: string;
-}
-
-export async function getCoinPackages(): Promise<CoinPack[]> {
-  const response = await apiClient.get<CoinPack[]>('/me/wallet/packages');
-  return response.data;
-}
-
-export interface PlayPurchaseResponse {
-  status: string;
-  message: string;
-  newBalance: number;
-}
-
-export async function verifyPlayPurchase(payload: {
-  userId: string;
-  signedData: string;
-  signature: string;
-  productId: string;
-  orderId: string;
-}): Promise<PlayPurchaseResponse> {
-  const response = await apiClient.post<PlayPurchaseResponse>(
-    '/me/wallet/verify-play-purchase',
-    payload,
-  );
-  return response.data;
-}
-
-export async function purchaseCoinPackSandbox(
-  userId: string,
-  productId: string,
-): Promise<PlayPurchaseResponse> {
-  const orderId = `SANDBOX_ORD_${Date.now()}_${Math.floor(Math.random() * 10000)}`;
-  return verifyPlayPurchase({
-    userId,
-    productId,
-    orderId,
-    signedData: `MOCK_PURCHASE:${orderId}`,
-    signature: 'MOCK',
-  });
-}
-
-export interface WalletTransaction {
-  id: string;
-  amount: number;
-  balanceAfter: number;
-  type: string;
-  referenceId: string;
-  description: string;
-  createdAt: string;
-}
-
-export async function getMyTransactions(): Promise<WalletTransaction[]> {
-  const response = await apiClient.get<WalletTransaction[]>(
-    '/me/wallet/transactions',
-  );
-  return response.data;
-}
-
-export interface DiscoverHost {
-  userId: string;
-  nickname: string;
-  avatarUrl: string;
-  languages: string[];
-  bio: string;
-  pricePerMinuteCoins: number;
-  isOnline: boolean;
-  isOnCall: boolean;
-  ratingAvg: number;
-  categories: Array<{id: number; name: string; slug: string}>;
-}
-
-export async function discoverHosts(
-  topic: string = 'all',
-  language?: string,
-): Promise<DiscoverHost[]> {
-  const response = await apiClient.get<DiscoverHost[]>('/discover', {
-    params: {
-      topic,
-      language: language && language !== 'All' ? language : undefined,
+// DEV/QA-only local sandbox fallback (strictly disabled in PROD)
+const SandboxState = {
+  userId: '00000000-0000-0000-0000-000000000101',
+  phoneNumber: '+919999999999',
+  nickname: 'MidnightGuest',
+  languages: ['Hindi', 'English'],
+  role: 'USER' as MeProfile['role'],
+  kycStatus: 'NOT_SUBMITTED' as MeProfile['kycStatus'],
+  isHostOnline: false,
+  preferredTimeSlots: ['Evening', 'Late Night'],
+  coinBalance: 250,
+  earnedCoinsBalance: 140,
+  transactions: [
+    {
+      id: 'tx-1',
+      amount: 250,
+      balanceAfter: 250,
+      type: 'PLAY_PURCHASE',
+      description: 'Welcome Starter Pack',
+      createdAt: new Date().toISOString(),
     },
-  });
-  return response.data;
+  ] as WalletTransaction[],
+  hosts: [
+    {
+      userId: 'host-ananya',
+      nickname: 'Ananya',
+      languages: ['Hindi', 'English'],
+      bio: 'Calm late-night listener for career stress, relationships, and everyday life.',
+      pricePerMinuteCoins: 20,
+      isOnline: true,
+      isOnCall: false,
+      ratingAvg: 4.9,
+      categories: [{id: 1, name: 'Friendship', slug: 'friendship'}],
+    },
+    {
+      userId: 'host-kabir',
+      nickname: 'Kabir',
+      languages: ['Hindi', 'English', 'Marathi'],
+      bio: 'Friendly voice for music, cricket, startup stories, and honest conversation.',
+      pricePerMinuteCoins: 15,
+      isOnline: true,
+      isOnCall: false,
+      ratingAvg: 4.8,
+      categories: [{id: 2, name: 'Motivation', slug: 'motivation'}],
+    },
+    {
+      userId: 'host-meera',
+      nickname: 'Meera',
+      languages: ['English', 'Tamil'],
+      bio: 'Warm, non-judgmental space whenever you want to talk your heart out.',
+      pricePerMinuteCoins: 25,
+      isOnline: true,
+      isOnCall: true,
+      ratingAvg: 4.9,
+      categories: [{id: 3, name: 'Heartbreak', slug: 'heartbreak'}],
+    },
+    {
+      userId: 'host-rohan',
+      nickname: 'Rohan',
+      languages: ['Hindi', 'Bengali'],
+      bio: 'Easygoing conversations on books, travel, and life transitions.',
+      pricePerMinuteCoins: 12,
+      isOnline: false,
+      isOnCall: false,
+      ratingAvg: 4.7,
+      categories: [{id: 1, name: 'Friendship', slug: 'friendship'}],
+    },
+  ] as DiscoverHost[],
+  chats: {} as Record<string, ChatMessageDto[]>,
+};
+
+async function withSandboxFallback<T>(
+  remoteCall: () => Promise<T>,
+  sandboxCall: () => T,
+): Promise<T> {
+  try {
+    return await remoteCall();
+  } catch (error) {
+    if (ENABLE_SANDBOX_FALLBACK && !IS_PROD && isNetworkOrTimeoutError(error)) {
+      return sandboxCall();
+    }
+    throw error;
+  }
 }
 
-export async function applyAsHost(payload: {
-  userId: string;
-  fullName: string;
-  gender: string;
-  languages: string[];
-  preferredTimeSlots: string;
-}): Promise<{status: string; listenerId: string; message?: string}> {
-  const response = await apiClient.post<{
-    status: string;
-    listenerId: string;
-    message?: string;
-  }>('/listeners/apply', payload);
-  return response.data;
-}
+export const LetsConnectApi = {
+  async getRuntimeConfig(overrideBaseUrl?: string): Promise<RuntimeConfig> {
+    const client = overrideBaseUrl ? buildClient(overrideBaseUrl) : apiClient;
+    return withSandboxFallback(
+      async () => (await client.get<RuntimeConfig>('/auth/config')).data,
+      () => ({
+        sandboxMode: true,
+        mockOtp: true,
+        mockPayments: true,
+        mockVoice: true,
+        autoAcceptCalls: true,
+      }),
+    );
+  },
 
-export async function sandboxVerifyHost(): Promise<{
-  status: string;
-  userId: string;
-}> {
-  const response = await apiClient.post<{status: string; userId: string}>(
-    '/dev/listener/verify',
-  );
-  return response.data;
-}
+  async sendOtp(phoneNumber: string): Promise<SendOtpResponse> {
+    return withSandboxFallback(
+      async () => (await apiClient.post<SendOtpResponse>('/auth/send-otp', {phoneNumber})).data,
+      () => {
+        SandboxState.phoneNumber = phoneNumber;
+        return {
+          status: 'SENT',
+          message: 'Sandbox OTP sent',
+          debugOtp: '123456',
+          sandboxMode: true,
+        };
+      },
+    );
+  },
 
-export async function toggleHostOnline(
-  userId: string,
-): Promise<{isOnline: boolean}> {
-  const response = await apiClient.post<{isOnline: boolean}>(
-    `/listeners/${userId}/toggle-online`,
-  );
-  return response.data;
-}
+  async verifyOtp(phoneNumber: string, otp: string): Promise<AuthSession> {
+    return withSandboxFallback(
+      async () => (await apiClient.post<AuthSession>('/auth/verify-otp', {phoneNumber, otp})).data,
+      () => {
+        SandboxState.phoneNumber = phoneNumber;
+        return {
+          accessToken: 'sandbox-access-token',
+          refreshToken: 'sandbox-refresh-token',
+          user: {
+            id: SandboxState.userId,
+            nickname: SandboxState.nickname,
+            profileState: 'READY',
+          },
+          isNewUser: false,
+          coinBalance: SandboxState.coinBalance,
+        };
+      },
+    );
+  },
 
-export interface CallToken {
-  callSessionId: string;
-  channelName: string;
-  agoraAppId: string;
-  agoraToken: string;
-  ratePerMinuteCoins: number;
-  callerBalance?: number;
-}
+  async refreshSession(refreshToken: string): Promise<AuthSession> {
+    return (await apiClient.post<AuthSession>('/auth/sessions/refresh', {refreshToken})).data;
+  },
 
-export interface CallStatusSnapshot {
-  callSessionId: string;
-  channelName: string;
-  status: string;
-  durationSeconds: number;
-  ratePerMinuteCoins: number;
-  totalCoinsCharged: number;
-  callerBalance: number;
-  disconnectReason: string | null;
-}
+  async logoutCurrentSession(): Promise<void> {
+    try {
+      await apiClient.delete('/auth/sessions/current');
+    } catch {
+      // Ignore logout network failures
+    }
+  },
 
-export async function initiateCall(
-  callerId: string,
-  listenerId: string,
-  categoryId?: number,
-): Promise<CallToken> {
-  const response = await apiClient.post<CallToken>('/calls', {
-    callerId,
-    listenerId,
-    categoryId,
-  });
-  return response.data;
-}
+  async getMe(): Promise<MeProfile> {
+    return withSandboxFallback(
+      async () => (await apiClient.get<MeProfile>('/me')).data,
+      () => ({
+        userId: SandboxState.userId,
+        phoneNumber: SandboxState.phoneNumber,
+        nickname: SandboxState.nickname,
+        preferredLanguages: SandboxState.languages,
+        role: SandboxState.role,
+        isHostOnline: SandboxState.isHostOnline,
+        kycStatus: SandboxState.kycStatus,
+        preferredTimeSlots: SandboxState.preferredTimeSlots,
+        hostRatePerMinuteCoins: 20,
+        hostPayoutPercentage: 60,
+      }),
+    );
+  },
 
-export async function sandboxConnectCall(callId: string): Promise<CallToken> {
-  const response = await apiClient.post<CallToken>(
-    `/calls/${callId}/sandbox-connect`,
-  );
-  return response.data;
-}
+  async updateMe(payload: {
+    nickname?: string;
+    preferredLanguages?: string[];
+    gender?: string;
+    ageGroup?: string;
+  }): Promise<MeProfile> {
+    return withSandboxFallback(
+      async () => (await apiClient.patch<MeProfile>('/me', payload)).data,
+      () => {
+        if (payload.nickname) {
+          SandboxState.nickname = payload.nickname;
+        }
+        if (payload.preferredLanguages) {
+          SandboxState.languages = payload.preferredLanguages;
+        }
+        return {
+          userId: SandboxState.userId,
+          phoneNumber: SandboxState.phoneNumber,
+          nickname: SandboxState.nickname,
+          preferredLanguages: SandboxState.languages,
+          role: SandboxState.role,
+          isHostOnline: SandboxState.isHostOnline,
+          kycStatus: SandboxState.kycStatus,
+          preferredTimeSlots: SandboxState.preferredTimeSlots,
+          hostRatePerMinuteCoins: 20,
+          hostPayoutPercentage: 60,
+        };
+      },
+    );
+  },
 
-export async function getCallStatus(callId: string): Promise<CallStatusSnapshot> {
-  const response = await apiClient.get<CallStatusSnapshot>(`/calls/${callId}`);
-  return response.data;
-}
+  async getCategories(): Promise<CategoryItem[]> {
+    return withSandboxFallback(
+      async () => (await apiClient.get<CategoryItem[]>('/categories')).data,
+      () => [
+        {id: 1, name: 'Friendship', slug: 'friendship'},
+        {id: 2, name: 'Motivation', slug: 'motivation'},
+        {id: 3, name: 'Heartbreak', slug: 'heartbreak'},
+        {id: 4, name: 'Late Night', slug: 'late-night'},
+      ],
+    );
+  },
 
-export async function acceptCall(callId: string): Promise<CallToken> {
-  const response = await apiClient.post<CallToken>(`/calls/${callId}/accept`);
-  return response.data;
-}
+  async discoverHosts(topic?: string, language?: string): Promise<DiscoverHost[]> {
+    const params: Record<string, string> = {};
+    if (topic && topic !== 'all') {
+      params.topic = topic;
+    }
+    if (language && language !== 'All') {
+      params.language = language;
+    }
+    return withSandboxFallback(
+      async () => (await apiClient.get<DiscoverHost[]>('/discover', {params})).data,
+      () =>
+        SandboxState.hosts.filter(h => {
+          const topicOk =
+            !params.topic || h.categories?.some(c => c.slug === params.topic);
+          const langOk = !params.language || h.languages.includes(params.language);
+          return Boolean(topicOk && langOk);
+        }),
+    );
+  },
 
-export async function rejectCall(callId: string): Promise<void> {
-  await apiClient.post(`/calls/${callId}/reject`);
-}
+  async getMyWallet(): Promise<WalletSummary> {
+    return withSandboxFallback(
+      async () => (await apiClient.get<WalletSummary>('/me/wallet')).data,
+      () => ({
+        userId: SandboxState.userId,
+        coinBalance: SandboxState.coinBalance,
+        earnedCoinsBalance: SandboxState.earnedCoinsBalance,
+      }),
+    );
+  },
 
-export async function endCall(
-  callId: string,
-  reason: 'CALLER_HANGUP' | 'LISTENER_HANGUP' | 'NETWORK_TIMEOUT' = 'CALLER_HANGUP',
-): Promise<void> {
-  await apiClient.post(`/calls/${callId}/end`, null, {params: {reason}});
-}
+  async getCoinPackages(): Promise<CoinPack[]> {
+    return withSandboxFallback(
+      async () => {
+        const raw = (await apiClient.get<Array<Record<string, unknown>>>('/me/wallet/packages')).data;
+        return raw.map(p => ({
+          id: Number(p.id),
+          productId: String(p.productId ?? p.playProductId ?? ''),
+          coinAmount: Number(p.coinAmount ?? 0),
+          bonusCoins: Number(p.bonusCoins ?? 0),
+          priceInInr: Number(p.priceInInr ?? 0),
+          originalPriceInInr: p.originalPriceInInr != null ? Number(p.originalPriceInInr) : null,
+          offerBadge: p.offerBadge != null ? String(p.offerBadge) : null,
+          title: String(p.title ?? p.displayTitle ?? 'Coin Pack'),
+        }));
+      },
+      () => [
+        {
+          id: 1,
+          productId: 'coins_100',
+          coinAmount: 100,
+          bonusCoins: 10,
+          priceInInr: 99,
+          originalPriceInInr: 110,
+          offerBadge: '10% EXTRA',
+          title: 'Starter Pack',
+        },
+        {
+          id: 2,
+          productId: 'coins_500',
+          coinAmount: 500,
+          bonusCoins: 100,
+          priceInInr: 449,
+          originalPriceInInr: 600,
+          offerBadge: '20% EXTRA',
+          title: 'Popular Pack',
+        },
+        {
+          id: 3,
+          productId: 'coins_1000',
+          coinAmount: 1000,
+          bonusCoins: 250,
+          priceInInr: 899,
+          originalPriceInInr: 1250,
+          offerBadge: 'BEST VALUE',
+          title: 'Value Pack',
+        },
+      ],
+    );
+  },
 
-export interface GiftItem {
-  id: number;
-  name: string;
-  emoji: string;
-  coinPrice: number;
-}
+  async verifyPlayPurchase(payload: {
+    userId: string;
+    signedData: string;
+    signature: string;
+    productId: string;
+    orderId: string;
+  }): Promise<PlayPurchaseResponse> {
+    return withSandboxFallback(
+      async () =>
+        (await apiClient.post<PlayPurchaseResponse>('/me/wallet/verify-play-purchase', payload))
+          .data,
+      () => {
+        const added = payload.productId.includes('1000')
+          ? 1250
+          : payload.productId.includes('500')
+          ? 600
+          : 110;
+        SandboxState.coinBalance += added;
+        SandboxState.transactions.unshift({
+          id: 'tx-' + Date.now(),
+          amount: added,
+          balanceAfter: SandboxState.coinBalance,
+          type: 'PLAY_PURCHASE',
+          description: `Purchased ${payload.productId}`,
+          createdAt: new Date().toISOString(),
+        });
+        return {
+          status: 'SUCCESS',
+          message: 'Sandbox coins credited',
+          newBalance: SandboxState.coinBalance,
+        };
+      },
+    );
+  },
 
-export async function getGifts(): Promise<GiftItem[]> {
-  const response = await apiClient.get<GiftItem[]>('/gifts');
-  return response.data;
-}
+  async getMyTransactions(): Promise<WalletTransaction[]> {
+    return withSandboxFallback(
+      async () => {
+        const raw = (
+          await apiClient.get<Array<Record<string, unknown>>>('/me/wallet/transactions')
+        ).data;
+        return raw.map(t => ({
+          id: String(t.id),
+          amount: Number(t.amount ?? 0),
+          balanceAfter: Number(t.balanceAfter ?? 0),
+          type: String(t.type ?? t.transactionType ?? ''),
+          referenceId: t.referenceId ? String(t.referenceId) : undefined,
+          description: t.description ? String(t.description) : undefined,
+          createdAt: String(t.createdAt ?? new Date().toISOString()),
+        }));
+      },
+      () => SandboxState.transactions,
+    );
+  },
 
-export async function sendGift(payload: {
-  senderId: string;
-  recipientId: string;
-  giftId: number;
-  callSessionId: string;
-}): Promise<{status: string; gift: string; coinsSpent: number; senderNewBalance: number}> {
-  const response = await apiClient.post<{
-    status: string;
-    gift: string;
-    coinsSpent: number;
-    senderNewBalance: number;
-  }>('/gifts/send', payload);
-  return response.data;
-}
+  async applyHost(payload: HostRegistrationPayload): Promise<{status: string; listenerId?: string}> {
+    return withSandboxFallback(
+      async () =>
+        (await apiClient.post<{status: string; listenerId?: string}>('/listeners/apply', payload))
+          .data,
+      () => {
+        SandboxState.kycStatus = 'PENDING';
+        SandboxState.languages = payload.languages;
+        SandboxState.preferredTimeSlots = payload.preferredTimeSlots;
+        return {status: 'PENDING', listenerId: SandboxState.userId};
+      },
+    );
+  },
 
-export interface ChatMessageDto {
-  id: string;
-  senderId: string;
-  recipientId: string;
-  messageText: string;
-  isRead: boolean;
-  createdAt: string;
-}
+  async devVerifyHost(): Promise<{status: string; userId: string}> {
+    if (IS_PROD) {
+      throw new Error('Not available in production');
+    }
+    return withSandboxFallback(
+      async () => (await apiClient.post<{status: string; userId: string}>('/dev/listener/verify')).data,
+      () => {
+        SandboxState.kycStatus = 'VERIFIED';
+        SandboxState.role = 'LISTENER';
+        return {status: 'VERIFIED', userId: SandboxState.userId};
+      },
+    );
+  },
 
-export async function getChatMessages(
-  userA: string,
-  userB: string,
-): Promise<ChatMessageDto[]> {
-  const response = await rootApiClient.get<ChatMessageDto[]>('/chat/messages', {
-    params: {userA, userB},
-  });
-  return response.data;
-}
+  async toggleHostOnline(userId: string): Promise<{isOnline: boolean}> {
+    return withSandboxFallback(
+      async () => (await apiClient.post<{isOnline: boolean}>(`/listeners/${userId}/toggle-online`)).data,
+      () => {
+        SandboxState.isHostOnline = !SandboxState.isHostOnline;
+        return {isOnline: SandboxState.isHostOnline};
+      },
+    );
+  },
 
-export async function sendChatMessage(
-  senderId: string,
-  recipientId: string,
-  messageText: string,
-): Promise<ChatMessageDto> {
-  const response = await rootApiClient.post<ChatMessageDto>('/chat/send', {
-    senderId,
-    recipientId,
-    messageText,
-  });
-  return response.data;
-}
+  async initiateCall(
+    callerId: string,
+    listenerId: string,
+    categoryId?: number | string,
+  ): Promise<CallToken> {
+    return withSandboxFallback(
+      async () =>
+        (await apiClient.post<CallToken>('/calls', {callerId, listenerId, categoryId})).data,
+      () => ({
+        callSessionId: 'sandbox-call-' + Date.now(),
+        channelName: 'sandbox_ch_' + Date.now(),
+        agoraAppId: 'dev-sandbox-app',
+        agoraToken: 'mock-token',
+        ratePerMinuteCoins: 20,
+        callerBalance: SandboxState.coinBalance,
+      }),
+    );
+  },
 
-export async function blockUser(
-  userId: string,
-  blockedUserId: string,
-): Promise<void> {
-  await apiClient.post(`/safety/${userId}/blocks`, {blockedUserId});
-}
+  async sandboxConnectCall(callId: string): Promise<CallToken> {
+    if (IS_PROD) {
+      throw new Error('Not available in production');
+    }
+    return withSandboxFallback(
+      async () => (await apiClient.post<CallToken>(`/calls/${callId}/sandbox-connect`)).data,
+      () => ({
+        callSessionId: callId,
+        channelName: 'sandbox_ch',
+        agoraAppId: 'dev-sandbox-app',
+        agoraToken: 'mock-token',
+        ratePerMinuteCoins: 20,
+        callerBalance: SandboxState.coinBalance,
+      }),
+    );
+  },
 
-export async function reportUser(
-  userId: string,
-  reportedUserId: string,
-  reason: string,
-  details?: string,
-): Promise<void> {
-  await apiClient.post(`/safety/${userId}/reports`, {
-    reportedUserId,
-    reason,
-    details,
-  });
-}
+  async getCallStatus(callId: string): Promise<CallStatusSnapshot> {
+    return withSandboxFallback(
+      async () => (await apiClient.get<CallStatusSnapshot>(`/calls/${callId}`)).data,
+      () => ({
+        status: 'CONNECTED',
+        durationSeconds: 10,
+        ratePerMinuteCoins: 20,
+        totalCoinsCharged: 20,
+        callerBalance: SandboxState.coinBalance,
+      }),
+    );
+  },
+
+  async acceptCall(callId: string): Promise<void> {
+    await apiClient.post(`/calls/${callId}/accept`);
+  },
+
+  async rejectCall(callId: string): Promise<void> {
+    await apiClient.post(`/calls/${callId}/reject`);
+  },
+
+  async endCall(
+    callId: string,
+    reason: 'CALLER_HANGUP' | 'LISTENER_HANGUP' | 'NETWORK_TIMEOUT' = 'CALLER_HANGUP',
+  ): Promise<void> {
+    await withSandboxFallback(
+      async () => {
+        await apiClient.post(`/calls/${callId}/end`, null, {params: {reason}});
+      },
+      () => undefined,
+    );
+  },
+
+  async getGifts(): Promise<GiftItem[]> {
+    return withSandboxFallback(
+      async () => (await apiClient.get<GiftItem[]>('/gifts')).data,
+      () => [
+        {id: 1, name: 'Coffee', emoji: '☕', coinPrice: 10},
+        {id: 2, name: 'Heart', emoji: '💖', coinPrice: 25},
+        {id: 3, name: 'Star', emoji: '🌟', coinPrice: 50},
+        {id: 4, name: 'Crown', emoji: '👑', coinPrice: 100},
+      ],
+    );
+  },
+
+  async sendGift(
+    senderId: string,
+    recipientId: string,
+    giftId: number,
+    callSessionId: string,
+  ): Promise<SendGiftResponse> {
+    return withSandboxFallback(
+      async () =>
+        (
+          await apiClient.post<SendGiftResponse>('/gifts/send', {
+            senderId,
+            recipientId,
+            giftId,
+            callSessionId,
+          })
+        ).data,
+      () => {
+        const gift = {id: giftId, name: 'Gift', emoji: '🎁', coinPrice: 10};
+        SandboxState.coinBalance = Math.max(0, SandboxState.coinBalance - 10);
+        return {
+          status: 'SENT',
+          gift,
+          coinsSpent: 10,
+          senderNewBalance: SandboxState.coinBalance,
+        };
+      },
+    );
+  },
+
+  async getChatMessages(userA: string, userB: string): Promise<ChatMessageDto[]> {
+    return withSandboxFallback(
+      async () =>
+        (await rootApiClient.get<ChatMessageDto[]>('/chat/messages', {params: {userA, userB}}))
+          .data,
+      () => SandboxState.chats[userB] || [],
+    );
+  },
+
+  async sendChatMessage(
+    senderId: string,
+    recipientId: string,
+    messageText: string,
+  ): Promise<ChatMessageDto> {
+    return withSandboxFallback(
+      async () =>
+        (
+          await rootApiClient.post<ChatMessageDto>('/chat/send', {
+            senderId,
+            recipientId,
+            messageText,
+          })
+        ).data,
+      () => {
+        const msg: ChatMessageDto = {
+          id: 'msg-' + Date.now(),
+          senderId,
+          recipientId,
+          messageText,
+          isRead: false,
+          createdAt: new Date().toISOString(),
+        };
+        SandboxState.chats[recipientId] = [...(SandboxState.chats[recipientId] || []), msg];
+        return msg;
+      },
+    );
+  },
+
+  async reportUser(
+    userId: string,
+    reportedUserId: string,
+    reason = 'INAPPROPRIATE_BEHAVIOR',
+    details?: string,
+  ): Promise<void> {
+    await withSandboxFallback(
+      async () => {
+        await apiClient.post(`/safety/${userId}/reports`, {reportedUserId, reason, details});
+      },
+      () => undefined,
+    );
+  },
+
+  async blockUser(userId: string, blockedUserId: string): Promise<void> {
+    await withSandboxFallback(
+      async () => {
+        await apiClient.post(`/safety/${userId}/blocks`, {blockedUserId});
+      },
+      () => {
+        SandboxState.hosts = SandboxState.hosts.filter(h => h.userId !== blockedUserId);
+      },
+    );
+  },
+};
