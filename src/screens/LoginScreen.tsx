@@ -2,6 +2,7 @@ import React, {useEffect, useRef, useState} from 'react';
 import {
   ActivityIndicator,
   Animated,
+  Image,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -11,8 +12,10 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import LinearGradient from 'react-native-linear-gradient';
 import MaterialIcons from 'react-native-vector-icons/MaterialIcons';
 import {extractApiError} from '../api/client';
+import {CONSTELLATION_AVATARS, LETSCONNECT_LOGO} from '../assets/avatars';
 import {ServerConfigDialog} from '../components/ServerConfigDialog';
 import {IS_PROD} from '../config/env';
 import {useApp} from '../state/AppContext';
@@ -20,10 +23,10 @@ import {MidnightColors, Radii} from '../theme/colors';
 import {useResponsive} from '../theme/responsive';
 
 const NODES = [
-  {initials: 'AN', top: 12, left: 22},
-  {initials: 'KB', top: 18, right: 22},
-  {initials: 'MR', bottom: 16, left: 28},
-  {initials: 'RN', bottom: 12, right: 28},
+  {initials: 'AN', image: CONSTELLATION_AVATARS.ananya, top: 12, left: 22},
+  {initials: 'KB', image: CONSTELLATION_AVATARS.kabir, top: 18, right: 22},
+  {initials: 'MR', image: CONSTELLATION_AVATARS.meera, bottom: 16, left: 28},
+  {initials: 'RN', image: CONSTELLATION_AVATARS.rohan, bottom: 12, right: 28},
 ];
 
 export const LoginScreen: React.FC = () => {
@@ -130,7 +133,7 @@ export const LoginScreen: React.FC = () => {
         <Animated.View style={[styles.ringOuter, {transform: [{scale: pulseAnim}]}]} />
         <Animated.View style={[styles.ringInner, {transform: [{scale: pulseAnim}]}]} />
         <View style={styles.centerNode}>
-          <MaterialIcons name="call" size={28} color={MidnightColors.onPrimary} />
+          <Image source={LETSCONNECT_LOGO} style={styles.centerLogo} />
         </View>
         {NODES.map((node, idx) => (
           <Animated.View
@@ -145,7 +148,7 @@ export const LoginScreen: React.FC = () => {
                 transform: [{translateY: idx % 2 === 0 ? floatAnim : Animated.multiply(floatAnim, -1)}],
               },
             ]}>
-            <Text style={styles.floatingText}>{node.initials}</Text>
+            <Image source={node.image} style={styles.floatingAvatar} />
             <View style={styles.nodeDot} />
           </Animated.View>
         ))}
@@ -187,14 +190,20 @@ export const LoginScreen: React.FC = () => {
           {errorMsg ? <Text style={styles.errorText}>{errorMsg}</Text> : null}
           <Pressable
             testID="send_otp_button"
-            style={[styles.primaryBtn, busy && styles.btnDisabled]}
+            style={[styles.primaryBtnWrap, busy && styles.btnDisabled]}
             onPress={handleSendOtp}
             disabled={busy}>
-            {busy ? (
-              <ActivityIndicator color={MidnightColors.onPrimary} />
-            ) : (
-              <Text style={styles.primaryBtnText}>Get Verification Code</Text>
-            )}
+            <LinearGradient
+              colors={[MidnightColors.primary, MidnightColors.primaryContainer, MidnightColors.tertiary]}
+              start={{x: 0, y: 0}}
+              end={{x: 1, y: 0}}
+              style={styles.primaryBtn}>
+              {busy ? (
+                <ActivityIndicator color={MidnightColors.onPrimary} />
+              ) : (
+                <Text style={styles.primaryBtnText}>Get Verification Code</Text>
+              )}
+            </LinearGradient>
           </Pressable>
         </>
       ) : (
@@ -251,14 +260,20 @@ export const LoginScreen: React.FC = () => {
 
           <Pressable
             testID="verify_otp_button"
-            style={[styles.primaryBtn, busy && styles.btnDisabled]}
+            style={[styles.primaryBtnWrap, busy && styles.btnDisabled]}
             onPress={handleVerifyOtp}
             disabled={busy}>
-            {busy ? (
-              <ActivityIndicator color={MidnightColors.onPrimary} />
-            ) : (
-              <Text style={styles.primaryBtnText}>Verify & Continue</Text>
-            )}
+            <LinearGradient
+              colors={[MidnightColors.primary, MidnightColors.primaryContainer, MidnightColors.tertiary]}
+              start={{x: 0, y: 0}}
+              end={{x: 1, y: 0}}
+              style={styles.primaryBtn}>
+              {busy ? (
+                <ActivityIndicator color={MidnightColors.onPrimary} />
+              ) : (
+                <Text style={styles.primaryBtnText}>Verify & Continue</Text>
+              )}
+            </LinearGradient>
           </Pressable>
 
           <Pressable
@@ -409,23 +424,35 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(225, 29, 116, 0.45)',
   },
   centerNode: {
-    width: 60,
-    height: 60,
-    borderRadius: 30,
-    backgroundColor: MidnightColors.primary,
+    width: 64,
+    height: 64,
+    borderRadius: 32,
+    backgroundColor: MidnightColors.surface,
+    borderWidth: 2,
+    borderColor: MidnightColors.primary,
+    overflow: 'hidden',
     alignItems: 'center',
     justifyContent: 'center',
   },
+  centerLogo: {
+    width: 64,
+    height: 64,
+  },
   floatingNode: {
     position: 'absolute',
-    width: 42,
-    height: 42,
-    borderRadius: 21,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     backgroundColor: MidnightColors.surfaceLight,
-    borderWidth: 1,
-    borderColor: MidnightColors.border,
+    borderWidth: 1.5,
+    borderColor: MidnightColors.secondary,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  floatingAvatar: {
+    width: 41,
+    height: 41,
+    borderRadius: 21,
   },
   floatingText: {
     color: MidnightColors.textPrimary,
@@ -574,11 +601,14 @@ const styles = StyleSheet.create({
     fontSize: 12,
     marginTop: 10,
   },
-  primaryBtn: {
+  primaryBtnWrap: {
     marginTop: 16,
+    borderRadius: Radii.pill,
+    overflow: 'hidden',
+  },
+  primaryBtn: {
     height: 52,
     borderRadius: Radii.pill,
-    backgroundColor: MidnightColors.primary,
     alignItems: 'center',
     justifyContent: 'center',
   },

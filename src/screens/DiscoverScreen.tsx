@@ -1,5 +1,6 @@
 import React, {useEffect, useState} from 'react';
 import {
+  Image,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -9,6 +10,7 @@ import {
 } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
 import MaterialIcons from 'react-native-vector-icons/MaterialIcons';
+import {avatarSourceFor} from '../assets/avatars';
 import {IS_PROD} from '../config/env';
 import {useApp} from '../state/AppContext';
 import {MidnightColors, Radii} from '../theme/colors';
@@ -241,7 +243,14 @@ export const DiscoverScreen: React.FC = () => {
                 <View style={styles.cardTop}>
                   <View style={styles.cardAvatarWrap}>
                     <View style={styles.cardAvatar}>
-                      <Text style={styles.cardAvatarText}>{initialsFor(host.nickname)}</Text>
+                      {avatarSourceFor(host.nickname, host.avatarUrl) ? (
+                        <Image
+                          source={avatarSourceFor(host.nickname, host.avatarUrl)!}
+                          style={styles.cardAvatarImg}
+                        />
+                      ) : (
+                        <Text style={styles.cardAvatarText}>{initialsFor(host.nickname)}</Text>
+                      )}
                     </View>
                     <View style={[styles.statusPill, {borderColor: statusColor}]}>
                       <Text style={[styles.statusPillText, {color: statusColor}]}>
@@ -488,7 +497,9 @@ const styles = StyleSheet.create({
     borderColor: MidnightColors.primary,
     alignItems: 'center',
     justifyContent: 'center',
+    overflow: 'hidden',
   },
+  cardAvatarImg: {width: 52, height: 52},
   cardAvatarText: {color: MidnightColors.textPrimary, fontSize: 16, fontWeight: '700'},
   statusPill: {
     marginTop: -8,

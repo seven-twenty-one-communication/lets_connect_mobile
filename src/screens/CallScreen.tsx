@@ -2,6 +2,7 @@ import React, {useEffect, useRef, useState} from 'react';
 import {
   Alert,
   Animated,
+  Image,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -9,6 +10,7 @@ import {
   View,
 } from 'react-native';
 import MaterialIcons from 'react-native-vector-icons/MaterialIcons';
+import {avatarSourceFor} from '../assets/avatars';
 import {IS_PROD} from '../config/env';
 import {useApp} from '../state/AppContext';
 import {MidnightColors, Radii} from '../theme/colors';
@@ -89,7 +91,14 @@ export const CallScreen: React.FC = () => {
         <Animated.View style={[styles.ringOuter, {transform: [{scale: pulseAnim}]}]} />
         <Animated.View style={[styles.ringInner, {transform: [{scale: pulseAnim}]}]} />
         <View style={styles.avatarCircle}>
-          <Text style={styles.avatarText}>{initialsFor(activeCall.companion.nickname)}</Text>
+          {avatarSourceFor(activeCall.companion.nickname, activeCall.companion.avatarUrl) ? (
+            <Image
+              source={avatarSourceFor(activeCall.companion.nickname, activeCall.companion.avatarUrl)!}
+              style={styles.avatarImg}
+            />
+          ) : (
+            <Text style={styles.avatarText}>{initialsFor(activeCall.companion.nickname)}</Text>
+          )}
         </View>
       </View>
 
@@ -261,7 +270,9 @@ const styles = StyleSheet.create({
     borderColor: MidnightColors.primary,
     alignItems: 'center',
     justifyContent: 'center',
+    overflow: 'hidden',
   },
+  avatarImg: {width: 92, height: 92},
   avatarText: {color: MidnightColors.textPrimary, fontSize: 28, fontWeight: '800'},
   companionName: {color: MidnightColors.textPrimary, fontSize: 24, fontWeight: '800', marginTop: 14},
   timerText: {
